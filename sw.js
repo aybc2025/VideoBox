@@ -1,6 +1,6 @@
 /* Caches the app itself so it opens with no connection.
    The videos are not here — they live in IndexedDB, added from the tablet. */
-const CACHE = "videobox-v3";
+const CACHE = "videobox-v4";
 const SHELL = [
   "./index.html",
   "./manifest.json",
@@ -19,6 +19,21 @@ async function cacheFresh(cache, url){
   await cache.put(url, new Response(body, {status: 200, headers: res.headers}));
 }
 
+/* Self-repair: the saved copy is normally written once, at install. If any
+   of it later goes missing (the tablet trimmed storage, a partial clear),
+   the app would keep working online but fail offline, and nothing would
+   ever re-save it. So whenever we are online and something is missing,
+   fetch it again. Offline, this quietly does nothing. */
+async function ensureShell(){
+  try {
+    const c = await caches.open(CACHE);
+    for (const f of SHELL){
+      const url = new URL(f, self.location).href;
+      if (!(await c.match(url))) await cacheFresh(c, url).catch(() => {});
+    }
+  } catch {}
+}
+
 self.addEventListener("install", e => {
   e.waitUntil((async () => {
     const c = await caches.open(CACHE);
@@ -32,6 +47,7 @@ self.addEventListener("activate", e => {
     caches.keys()
       .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
+      .then(ensureShell)
   );
 });
 
@@ -44,10 +60,12 @@ self.addEventListener("fetch", e => {
      first, so it starts the same with or without a connection. */
   if (req.mode === "navigate" && url.origin === self.location.origin){
     e.respondWith((async () => {
+      e.waitUntil(ensureShell());
       const hit = await caches.match(APP);
       if (hit) return hit;
       try { return await fetch(req); }
-      catch { return new Response("Video Box needs to be opened once with internet first.",
+      catch { return new Response("Video Box can't open offline yet: its saved copy is missing. " +
+        "Connect to the internet and open Video Box once, then it will work offline.",
         {status: 503, headers: {"Content-Type": "text/plain; charset=utf-8"}}); }
     })());
     return;
